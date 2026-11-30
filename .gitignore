@@ -1,0 +1,72 @@
+
+# ==========================================
+# Environment & Secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+!.env.testing
+
+auth.json
+
+# ==========================================
+# Logs & Debug
+# ==========================================
+*.log
+.phpunit.result.cache
+/.phpunit.cache
+/storage/logs/*
+
+# ==========================================
+# Dependencies
+# ==========================================
+/vendor
+/node_modules
+
+# ==========================================
+# Laravel Generated Files
+# ==========================================
+/public/storage
+/public/hot
+/public/build
+
+/storage/*.key
+/storage/pail
+/storage/framework/cache/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/framework/testing/*
+
+/bootstrap/cache/*.php
+
+# ==========================================
+# Filament Generated Assets
+# ==========================================
+/public/css/filament
+/public/js/filament
+/public/fonts/filament
+/public/fonts-manifest.dev.json
+
+# ==========================================
+# IDE & Editor
+# ==========================================
+/.idea
+/.vscode
+/.cursor
+/.codex
+/.nova
+/.zed
+/.phpactor.json
+_ide_helper.php
+
+# ==========================================
+# Operating System
+# ==========================================
+.DS_Store
+Thumbs.db
+
+# ==========================================
+# Homestead
+# ==========================================
+Homestead.json
+Homestead.yaml
