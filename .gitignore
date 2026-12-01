@@ -70,3 +70,10 @@ Thumbs.db
 # ==========================================
 Homestead.json
 Homestead.yaml
+
+# ==========================================
+# Local database dumps (contain customer data)
+# ==========================================
+/DB_backup/
+*.sql
+*.sql.gz

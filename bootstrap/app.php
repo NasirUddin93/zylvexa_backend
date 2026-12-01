@@ -13,7 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // Production runs behind host Nginx (TLS) -> container. The container port is only
+        // bound to loopback / the Docker network, so trusting the forwarding proxy is safe and
+        // makes Laravel generate https:// URLs for the admin panel.
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

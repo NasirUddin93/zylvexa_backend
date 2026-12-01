@@ -1,0 +1,175 @@
+name: Deploy
+
+# Builds a pinned image, pushes it to GHCR and deploys it to the Contabo VPS (/opt/zylvexa/backend).
+# Runs after CI succeeds on master, or manually (e.g. to roll back to a previous tag).
+#
+# Every deploy takes a MySQL dump first, because migrations run automatically when the
+# new container starts. Rolling back the image does NOT roll back the database — restore
+# the pre-deploy dump from /opt/zylvexa/backups if a migration has to be undone.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Existing image tag to deploy (e.g. sha-abc1234). Leave empty to build the current commit."
+        required: false
+
+concurrency:
+  group: deploy-backend-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/zylvexa-backend
+  DEPLOY_DIR: /opt/zylvexa/backend
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.image_tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            echo "skip_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=sha-${HEAD_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.tag.outputs.skip_build != 'true'
+        with:
+          ref: ${{ steps.tag.outputs.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.tag.outputs.skip_build != 'true'
+
+      - uses: docker/login-action@v3
+        if: steps.tag.outputs.skip_build != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        if: steps.tag.outputs.skip_build != 'true'
+        with:
+          context: .
+          target: production
+          push: true
+          # Pinned, immutable tag per commit — never deploy "latest".
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          sparse-checkout: compose.yaml
+          sparse-checkout-cone-mode: false
+
+      # Keep the server's compose file in sync with the repo (the .env next to it stays server-only).
+      - name: Upload compose.yaml
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          source: compose.yaml
+          target: ${{ env.DEPLOY_DIR }}
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          IMAGE_TAG: ${{ needs.build.outputs.tag }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_DIR: ${{ env.DEPLOY_DIR }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          envs: IMAGE_TAG,GHCR_OWNER,GHCR_USER,GHCR_TOKEN,DEPLOY_DIR
+          script_stop: true
+          script: |
+            set -euo pipefail
+            cd "$DEPLOY_DIR"
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            export GHCR_OWNER="$(echo "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')"
+
+            PREVIOUS_TAG="$(cat .current-tag 2>/dev/null || true)"
+            export IMAGE_TAG
+
+            # 1. Pull first, so a missing image fails before anything is touched.
+            docker compose pull app queue
+
+            # 2. Database backup before migrations run (skipped on the very first deploy).
+            if docker compose ps --status running --services | grep -qx mysql; then
+              mkdir -p ../backups
+              BACKUP="../backups/pre-deploy-$(date +%Y%m%d-%H%M%S)-${IMAGE_TAG}.sql.gz"
+              docker compose exec -T mysql sh -c \
+                'exec mysqldump --single-transaction --routines --no-tablespaces -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
+                | gzip > "$BACKUP"
+              echo "Database backed up to $BACKUP"
+              # Keep the 20 most recent pre-deploy dumps.
+              ls -1t ../backups/pre-deploy-*.sql.gz 2>/dev/null | tail -n +21 | xargs -r rm --
+            fi
+
+            # 3. Start MySQL (no-op if running), then the app (runs migrations on boot) and the queue worker.
+            docker compose up -d --remove-orphans --wait mysql
+            docker compose up -d --remove-orphans app queue
+
+            # 4. Health check: wait up to ~90s for Laravel's /up endpoint.
+            for _ in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8100/up >/dev/null; then
+                echo "$IMAGE_TAG" > .current-tag
+                [ -n "$PREVIOUS_TAG" ] && echo "$PREVIOUS_TAG" > .previous-tag
+                docker logout ghcr.io
+                echo "Deployed $IMAGE_TAG"
+                exit 0
+              fi
+              sleep 3
+            done
+
+            echo "Health check failed for $IMAGE_TAG"
+            docker compose logs --tail=80 app || true
+            if [ -n "$PREVIOUS_TAG" ]; then
+              echo "Rolling back image to $PREVIOUS_TAG (database is NOT rolled back)"
+              IMAGE_TAG="$PREVIOUS_TAG" docker compose up -d app queue
+            fi
+            docker logout ghcr.io
+            exit 1
+
+      - name: Public health check
+        run: |
+          for _ in $(seq 1 10); do
+            if curl -fsS https://admin.zylvexa.com/up >/dev/null; then echo "admin.zylvexa.com is up"; exit 0; fi
+            sleep 6
+          done
+          echo "admin.zylvexa.com/up did not respond"
+          exit 1
