@@ -1,58 +1,260 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Zylvexa Backend
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+[![CI](https://github.com/NasirUddin93/zylvexa_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/NasirUddin93/zylvexa_backend/actions/workflows/ci.yml)
+[![Deploy](https://github.com/NasirUddin93/zylvexa_backend/actions/workflows/deploy.yml/badge.svg)](https://github.com/NasirUddin93/zylvexa_backend/actions/workflows/deploy.yml)
 
-## About Laravel
+The inquiry API and admin dashboard behind [zylvexa.com](https://zylvexa.com).
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+Contact and quote requests submitted on the website are forwarded here by the Next.js frontend
+([zylvexa_frontend](https://github.com/NasirUddin93/zylvexa_frontend)). The backend stores them,
+emails the team, and gives staff an admin panel at **admin.zylvexa.com** to track and answer every lead.
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+| | |
+|---|---|
+| Framework | Laravel 13 · PHP 8.5 |
+| Admin panel | Filament 5 |
+| Database | MySQL 8.4 |
+| Queue | Laravel database queue (notification emails) |
+| Tests | PHPUnit 12 · Laravel Pint |
+| Runtime | Docker (`serversideup/php` Nginx + PHP-FPM) on a Contabo VPS |
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+---
 
-## Learning Laravel
+## How it fits together
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```
+Visitor ──▶ zylvexa.com (Next.js)
+               │  validates, rate-limits, spam-checks the form
+               ▼
+        POST /api/v1/inquiries   (server-to-server, Bearer key, private Docker network)
+               │
+               ▼
+      ┌─────────────────────┐     queue      ┌──────────────────────┐
+      │ zylvexa_backend     │ ─────────────▶ │ "New inquiry" email  │
+      │ stores the inquiry  │                │ to the team          │
+      └─────────┬───────────┘                └──────────────────────┘
+                ▼
+      admin.zylvexa.com/admin  — staff triage, assign, reply, add notes
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+The API is not public: in production it is reachable only from the frontend container, and Nginx returns
+`404` for `/api/*` on the admin domain.
 
-## Contributing
+## Features
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+**Inquiry API**
+- `POST /api/v1/inquiries` for `contact` and `quote` submissions
+- Shared-secret Bearer authentication (constant-time comparison) and rate limiting
+- Validation mirrors the website's Zod schemas; header-injection and other malformed input is rejected
+- Each inquiry gets a human-friendly reference such as `ZX-34LHAK`
+- Visitor IPs are stored only as a hash; consent time is recorded
 
-## Code of Conduct
+**Admin dashboard (Filament)**
+- Dashboard widgets: new / open inquiries, this month, average response time, 30-day chart, "waiting for a reply" list
+- Inquiry list with search, filters and bulk status changes
+- Statuses: New → In progress → Responded → Closed, or Spam
+- Per-inquiry actions: *Reply by email*, *Assign to me*, *Mark as responded*, *Spam*, soft delete and restore
+- Internal notes on each inquiry
+- User management; only users flagged as admin can sign in
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+**Notifications**
+- Queued "new inquiry" email to the addresses in `INQUIRY_NOTIFY_EMAILS`, with customer text safely escaped
 
-## Security Vulnerabilities
+---
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## API
 
-## License
+### `POST /api/v1/inquiries`
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+```http
+POST /api/v1/inquiries
+Authorization: Bearer <FRONTEND_API_KEY>
+Accept: application/json
+Content-Type: application/json
+```
+
+| Field | Contact | Quote | Notes |
+|---|---|---|---|
+| `type` | `contact` | `quote` | required |
+| `name` | required | required | 2–100 chars, single line |
+| `email` | required | required | valid email |
+| `company`, `phone`, `country` | optional | optional | |
+| `subject` | required | — | 3–150 chars |
+| `message` | required (≥ 10) | required (≥ 20) | up to 5,000 chars |
+| `interest`, `budget`, `timeline` | — | required | |
+| `consent` | `true` | `true` | required |
+| `meta.ip`, `meta.user_agent` | optional | optional | set by the frontend; IP is hashed |
+
+**Responses**
+
+| Status | Meaning |
+|---|---|
+| `201` | Stored — `{"data":{"reference":"ZX-34LHAK","type":"contact","status":"new","created_at":"…"}}` |
+| `401` | Missing or wrong API key |
+| `422` | Validation errors — `{"message":"…","errors":{"field":["…"]}}` |
+| `429` | Rate limit exceeded |
+| `503` | `FRONTEND_API_KEY` is not configured on the server |
+
+Example:
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/v1/inquiries \
+  -H "Authorization: Bearer $FRONTEND_API_KEY" \
+  -H "Accept: application/json" -H "Content-Type: application/json" \
+  -d '{"type":"contact","name":"Jane Doe","email":"jane@example.com","subject":"Hello","message":"I would like a demo.","consent":true}'
+```
+
+### `GET /up`
+
+Health check used by Docker and the deploy pipeline. Returns `200` when the app boots.
+
+---
+
+## Local development
+
+### Requirements
+
+- PHP 8.5 with the `intl`, `bcmath`, `pdo_mysql` and `mbstring` extensions (Ubuntu: `sudo apt install php8.5-intl php8.5-mysql php8.5-bcmath php8.5-mbstring`)
+- Composer 2
+- MySQL 8 (local install or a Docker container)
+
+### Setup
+
+```bash
+git clone git@github.com:NasirUddin93/zylvexa_backend.git
+cd zylvexa_backend
+composer install
+cp .env.example .env
+php artisan key:generate
+```
+
+Edit `.env` — the values below are the ones that matter:
+
+```dotenv
+APP_NAME=Zylvexa
+APP_URL=http://127.0.0.1:8001
+
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=zylvexa_db
+DB_USERNAME=root
+DB_PASSWORD=
+
+# Shared secret with the frontend (same value as BACKEND_API_KEY there): openssl rand -hex 32
+FRONTEND_API_KEY=
+# Who receives the "new inquiry" email (comma-separated)
+INQUIRY_NOTIFY_EMAILS=you@example.com
+
+MAIL_MAILER=log   # emails are written to storage/logs/laravel.log locally
+```
+
+Create the database, run the migrations and create your admin account:
+
+```bash
+php artisan migrate
+php artisan zylvexa:create-admin
+```
+
+### Run
+
+```bash
+php artisan serve --port=8001          # app + admin panel
+php artisan queue:work                 # in a second terminal, sends the notification emails
+```
+
+- Admin panel: <http://127.0.0.1:8001/admin>
+- Point the frontend at it with `BACKEND_API_URL=http://127.0.0.1:8001` in its `.env.local`.
+
+### Tests and code style
+
+The test suite runs against a real MySQL database named `zylvexa_db_test` (see `phpunit.xml`); create it once.
+
+```bash
+php artisan test          # 18 feature tests: API, notifications, admin dashboard, admin command
+vendor/bin/pint           # fix code style
+vendor/bin/pint --test    # check only (what CI runs)
+```
+
+---
+
+## Admin accounts
+
+There is no default login. Create or promote an admin with:
+
+```bash
+php artisan zylvexa:create-admin                                  # interactive
+php artisan zylvexa:create-admin --name="Jane Doe" --email=jane@zylvexa.com   # still asks for the password
+```
+
+If the email already exists, the user is promoted to admin. In production run it inside the container:
+
+```bash
+docker exec -it zylvexa-backend php artisan zylvexa:create-admin
+```
+
+---
+
+## CI/CD
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| [`ci.yml`](.github/workflows/ci.yml) | every pull request and push to `master` | Pint + PHPUnit against MySQL 8.4; builds the production Docker image (no push) |
+| [`deploy.yml`](.github/workflows/deploy.yml) | CI succeeds on `master`, or *Run workflow* | Builds `ghcr.io/nasiruddin93/zylvexa-backend:sha-<commit>` → uploads `compose.yaml` → **backs up MySQL** → starts the new image (migrations run on boot) → health-checks `/up` → rolls back to the previous image if it fails |
+
+**Roll back** to any earlier build: *Actions → Deploy → Run workflow* and enter an `image_tag` such as `sha-1a2b3c4`.
+An image rollback does not undo migrations — restore the matching pre-deploy dump for that.
+
+**Required GitHub configuration** (environment `production`): `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`,
+`VPS_HOST_FINGERPRINT`, and optionally `VPS_PORT`.
+
+## Production
+
+Runs on the VPS in `/opt/zylvexa/backend` with three containers from [`compose.yaml`](compose.yaml):
+
+| Container | Role |
+|---|---|
+| `zylvexa-backend` | Laravel + Filament (Nginx + PHP-FPM), bound to `127.0.0.1:8100`, runs migrations on start |
+| `zylvexa-backend-queue` | `queue:work` — sends notification emails |
+| `zylvexa-mysql` | MySQL 8.4, no published port, private to this stack |
+
+Host Nginx serves `admin.zylvexa.com` using [`nginx/admin.zylvexa.conf`](nginx/admin.zylvexa.conf).
+The frontend reaches the API at `http://zylvexa-backend:8080` over the shared `zylvexa-net` Docker network.
+Server setup, environment variables, TLS, backups and troubleshooting are covered step by step in the
+project's deployment plan (`plan/deployment_plan.md`).
+
+---
+
+## Project structure
+
+```
+app/
+├── Console/Commands/CreateAdminUser.php     zylvexa:create-admin
+├── Enums/                                   InquiryType, InquiryStatus (labels + colours)
+├── Filament/
+│   ├── Resources/Inquiries/                 list, view, edit, notes relation manager
+│   ├── Resources/Users/                     admin user management
+│   └── Widgets/                             stats, 30-day chart, waiting-for-reply table
+├── Http/
+│   ├── Controllers/Api/V1/InquiryController.php
+│   ├── Middleware/EnsureFrontendApiKey.php
+│   ├── Requests/StoreInquiryRequest.php     validation rules
+│   └── Resources/InquiryResource.php        API response shape
+├── Models/                                  Inquiry, InquiryNote, User
+└── Notifications/NewInquiryReceived.php     queued email
+config/inquiries.php                         FRONTEND_API_KEY, INQUIRY_NOTIFY_EMAILS
+routes/api.php                               /api/v1/inquiries
+.github/workflows/                           ci.yml, deploy.yml
+compose.yaml · Dockerfile · nginx/           production setup
+```
+
+## Security
+
+- Never commit `.env` files or database dumps — `.env*`, `DB_backup/` and `*.sql` are git-ignored.
+- Keep `APP_DEBUG=false` in production.
+- Rotate `FRONTEND_API_KEY` together with the frontend's `BACKEND_API_KEY`.
+- Report security issues privately to the maintainers rather than opening a public issue.
+
+---
+
+© Zylvexa. All rights reserved.
