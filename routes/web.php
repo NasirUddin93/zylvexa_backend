@@ -2,6 +2,5 @@
 
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
-});
+// The backend has no public pages: send visitors straight to the admin panel.
+Route::redirect('/', '/admin');

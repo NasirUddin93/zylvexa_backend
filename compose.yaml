@@ -1,0 +1,117 @@
+# Production stack for the Contabo VPS (/opt/zylvexa/backend).
+# The deploy workflow uploads this file and pins the image via IMAGE_TAG.
+# Secrets live in /opt/zylvexa/backend/.env (never in git).
+#
+#   app    Laravel + Filament admin (Nginx + PHP-FPM), runs migrations on start
+#   queue  queue worker — sends the "new inquiry" emails
+#   mysql  database, private to this stack
+#
+# Networks:
+#   internal     app/queue <-> mysql, not reachable from anything else
+#   zylvexa-net  shared with the frontend so Next.js calls http://zylvexa-backend:8080
+#                (create once on the VPS: docker network create zylvexa-net)
+name: zylvexa-backend
+
+x-app: &app
+  image: ghcr.io/${GHCR_OWNER:-nasiruddin93}/zylvexa-backend:${IMAGE_TAG:?IMAGE_TAG is required}
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    mysql:
+      condition: service_healthy
+  volumes:
+    - storage-app:/var/www/html/storage/app
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  app:
+    <<: *app
+    container_name: zylvexa-backend
+    environment:
+      AUTORUN_ENABLED: "true"
+      AUTORUN_LARAVEL_MIGRATION: "true"
+    # Loopback only: host Nginx proxies admin.zylvexa.com here. 8100 avoids ports other apps may use.
+    ports:
+      - "127.0.0.1:8100:8080"
+    networks:
+      - internal
+      - zylvexa-net
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/up >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  queue:
+    <<: *app
+    container_name: zylvexa-backend-queue
+    command: ["php", "/var/www/html/artisan", "queue:work", "--tries=3", "--backoff=60", "--max-time=3600"]
+    stop_signal: SIGTERM
+    environment:
+      # Only the app container runs migrations/caching on start.
+      AUTORUN_ENABLED: "false"
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.5"
+    healthcheck:
+      test: ["CMD", "healthcheck-queue"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  mysql:
+    image: mysql:8.4
+    container_name: zylvexa-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:?DB_DATABASE is required}
+      MYSQL_USER: ${DB_USERNAME:?DB_USERNAME is required}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    # No published port: only reachable from this stack's internal network.
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  internal:
+  zylvexa-net:
+    external: true
+
+volumes:
+  mysql-data:
+  storage-app:
