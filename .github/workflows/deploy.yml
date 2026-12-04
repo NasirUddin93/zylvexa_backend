@@ -120,6 +120,8 @@ jobs:
             set -euo pipefail
             cd "$DEPLOY_DIR"
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            # Always log out of GHCR when this script exits.
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
             export GHCR_OWNER="$(echo "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')"
 
             PREVIOUS_TAG="$(cat .current-tag 2>/dev/null || true)"
