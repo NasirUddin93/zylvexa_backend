@@ -25,7 +25,7 @@ FROM base AS production
 ENV PHP_OPCACHE_ENABLE=1 \
     AUTORUN_ENABLED=true \
     AUTORUN_LARAVEL_MIGRATION=true \
-    AUTORUN_LARAVEL_STORAGE_LINK=false \
+    AUTORUN_LARAVEL_STORAGE_LINK=true \
     SSL_MODE=off
 COPY --from=vendor --chown=www-data:www-data /var/www/html/vendor ./vendor
 COPY --chown=www-data:www-data . .

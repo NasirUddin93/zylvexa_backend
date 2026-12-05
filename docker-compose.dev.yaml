@@ -23,6 +23,7 @@ services:
       APP_URL: http://127.0.0.1:8001
       DB_HOST: host.docker.internal
       DB_PORT: "3310"
+      PHP_CLI_SERVER_WORKERS: "4"
     command: ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8080"]
 
   queue:
